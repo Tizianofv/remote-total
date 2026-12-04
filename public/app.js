@@ -62,7 +62,11 @@ function recall(k) { try { return localStorage.getItem(k); } catch { return null
 
 async function api(p, opts) {
   const r = await fetch(p, opts);
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `error ${r.status}`);
+  if (!r.ok) {
+    const e = new Error((await r.json().catch(() => ({}))).error || `error ${r.status}`);
+    e.status = r.status;
+    throw e;
+  }
   return r.json();
 }
 
@@ -154,6 +158,7 @@ function leave() {
   c();
 }
 
+// Pantalla de roles de la sala recordada. Sin sala guardada (servidor anterior, sin salas) pide todos los roles.
 async function showPicker() {
   leave();
   const g = gen;
@@ -163,18 +168,21 @@ async function showPicker() {
   let shown = null; // firma de la lista pintada: solo se repinta si cambia
   cleanup = () => clearTimeout(timer);
   history.replaceState(null, '', location.pathname);
+  const sala = recall('sala');
   app.innerHTML = header() + `
     <div>
       <h1>Tu Sonido!!</h1>
       <p class="lede">Elige quién eres en la sesión</p>
+      ${sala ? `<button class="back salachg" id="salachg" type="button">Sala ${esc(sala)} · cambiar</button>` : ''}
     </div>
     <div class="grid" id="grid"></div>
     <p id="err"></p>`;
+  if (sala) $('salachg').onclick = () => { store('sala', null); store('rol', null); showSalas(); };
 
   const load = async () => {
     if (g !== gen) return;
     try {
-      const list = await api('/api/musicians');
+      const list = await api('/api/musicians' + (sala ? '?sala=' + encodeURIComponent(sala) : ''));
       if (g !== gen) return;
       setStatus(true, 'Conectado');
       const grid = $('grid');
@@ -199,8 +207,68 @@ async function showPicker() {
         }
       }
       timer = setTimeout(load, 3000);
-    } catch {
+    } catch (e) {
       if (g !== gen) return;
+      if (e.status === 404) { store('sala', null); return showSalas(); } // la sala ya no existe en el servidor
+      setStatus(false, 'Sin conexión');
+      $('err').textContent = 'No hay conexión con el estudio. Revisa que estés en la WiFi del estudio.';
+      timer = setTimeout(load, 3000);
+    }
+  };
+  load();
+}
+
+// Primera pantalla: en qué sala está la persona. Elegir una guarda la sala y va a sus roles.
+async function showSalas() {
+  leave();
+  const g = gen;
+  app.classList.remove('mix');
+  app.classList.add('pick');
+  let timer = 0;
+  let shown = null;
+  cleanup = () => clearTimeout(timer);
+  history.replaceState(null, '', location.pathname);
+  app.innerHTML = header() + `
+    <div>
+      <h1>¿En qué sala estás?</h1>
+      <p class="lede">Elige tu sala; después, quién eres en ella</p>
+    </div>
+    <div class="grid" id="grid"></div>
+    <p id="err"></p>`;
+
+  const load = async () => {
+    if (g !== gen) return;
+    try {
+      const salas = await api('/api/salas');
+      if (g !== gen) return;
+      setStatus(true, 'Conectado');
+      $('err').textContent = '';
+      const sig = JSON.stringify(salas.map((x) => [x.id, x.nombre, x.roles]));
+      if (sig !== shown) {
+        shown = sig;
+        const grid = $('grid');
+        if (!salas.length) {
+          grid.innerHTML = `<p class="hint" style="padding:22px 0 0">
+            <b style="display:block;font:800 18px/1.2 var(--f-title);text-transform:uppercase;letter-spacing:.04em;color:var(--fg);margin-bottom:6px">Esperando a TotalMix…</b>
+            Las salas aparecen cuando TotalMix responde.</p>`;
+        } else {
+          grid.innerHTML = salas.map((x, i) => `
+            <button class="who" data-id="${esc(x.id)}">
+              <span class="num" aria-hidden="true">${String(i + 1).padStart(2, '0')}</span>
+              <span class="name">${esc(x.nombre)}</span>
+              <span class="out">${x.roles} ${x.roles === 1 ? 'rol' : 'roles'}</span>
+            </button>`).join('');
+          grid.querySelectorAll('.who').forEach((b) => (b.onclick = () => {
+            store('sala', b.dataset.id);
+            store('rol', null);
+            showPicker();
+          }));
+        }
+      }
+      timer = setTimeout(load, 3000);
+    } catch (e) {
+      if (g !== gen) return;
+      if (e.status === 404) return showPicker(); // servidor anterior, sin salas: roles de siempre
       setStatus(false, 'Sin conexión');
       $('err').textContent = 'No hay conexión con el estudio. Revisa que estés en la WiFi del estudio.';
       timer = setTimeout(load, 3000);
@@ -579,5 +647,26 @@ async function showMix(id) {
   };
 }
 
-const start = new URLSearchParams(location.search).get('m') || recall('rol');
-start ? showMix(start) : showPicker();
+// Arranque: ?m= va directo a la mezcla. Si no, la sala y el rol recordados, si siguen existiendo; si no, la pantalla que toque.
+async function startScreen() {
+  const m = new URLSearchParams(location.search).get('m');
+  if (m) return showMix(m);
+  const sala = recall('sala');
+  const rol = recall('rol');
+  let salas;
+  try { salas = await api('/api/salas'); }
+  catch (e) {
+    if (e.status === 404) return rol ? showMix(rol) : showPicker(); // servidor anterior: sin salas
+    return rol && sala ? showMix(rol) : sala ? showPicker() : showSalas();
+  }
+  const s = salas.find((x) => x.id === sala);
+  if (!s || !s.roles) { store('rol', null); return showSalas(); }
+  if (!rol) return showPicker();
+  let list;
+  try { list = await api('/api/musicians?sala=' + encodeURIComponent(sala)); }
+  catch { return showPicker(); }
+  if (list.some((x) => x.id === rol)) return showMix(rol);
+  store('rol', null);
+  return showPicker();
+}
+startScreen();

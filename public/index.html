@@ -152,6 +152,7 @@ h1 {
   grid-column: 2; grid-row: 2; font: 600 10px/1.2 var(--f-text); letter-spacing: 2.5px; text-transform: uppercase;
   color: oklch(0.62 0.20 25); margin-top: 3px;
 }
+.pick .salachg { margin-top: 12px; }
 
 /* ---- Pantalla 2: mezcla ---- */
 .mixhead { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; }
@@ -272,6 +273,8 @@ h1 {
     max-width: none; gap: 6px;
     padding: 6px max(12px, env(safe-area-inset-right, 0px)) max(6px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
   }
+  /* La barra de arriba iguala el relleno lateral de esta franja (12 px); con -16 px sobresalía 4 px y daba scroll horizontal. */
+  .top { margin: 0 -12px; }
   /* Cabecera en una sola fila: logo, rol y salida, Cambiar, pantalla completa y estado. */
   .app.mix {
     height: 100vh; height: 100dvh;
