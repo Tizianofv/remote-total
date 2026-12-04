@@ -104,15 +104,16 @@ async function startBridge() {
 
 // Lo que respondería TotalMix: nombres, estéreo, principal, oculta, y faders activos.
 const TOTALMIX_STATE = [
-  ['/output/0/name', 'Batería'],
-  ['/output/1/name', 'Voz'],
+  ['/output/0/name', 'Batería P'],
+  ['/output/1/name', 'Voz P'],
   ['/output/2/name', 'Oculta'], ['/output/2/color', 0],
+  ['/output/3/name', 'Coro R'],
   ['/output/4/name', 'Principal'],
   ['/controlroom/mainout', 4],
-  ['/output/6/name', 'Bajo'], ['/output/6/stereo', 1],
+  ['/output/6/name', 'Bajo P'], ['/output/6/stereo', 1],
   ['/output/7/name', 'Bajo D'],
-  ['/input/0/name', 'MIC 1'], ['/input/1/name', 'MIC 2'], ['/input/2/name', 'PIANO'],
-  ['/playback/0/name', 'Pista'], ['/playback/0/stereo', 1],
+  ['/input/0/name', 'MIC 1 P'], ['/input/1/name', 'MIC 2 P'], ['/input/2/name', 'PIANO P'],
+  ['/playback/0/name', 'Pista P'], ['/playback/0/stereo', 1],
   ['/mix/in/0/0/faderlin', 0.5],
   ['/mix/pb/0/0/faderlin', 0.25],
   ['/mix/in/1/1/faderlin', 0.75],
@@ -183,7 +184,7 @@ test('arranque: pide /sendall y arma roles y faders desde lo que responde TotalM
   const b = await startBridge();
   try {
     await feedTotalMix(b);
-    await eventually(async () => assert.deepStrictEqual(await b.get('/api/musicians'), [
+    await eventually(async () => assert.deepStrictEqual(await b.get('/api/musicians?sala=P'), [
       { id: 'o0', name: 'Batería', out: 'AN 1' },
       { id: 'o1', name: 'Voz', out: 'AN 2' },
       { id: 'o6', name: 'Bajo', out: 'AN 7/8' },
@@ -269,49 +270,59 @@ test('servidor: procesa todos los mensajes de un bundle y sobrevive a paquetes r
   const b = await startBridge();
   try {
     await b.raw(bundle(
-      message('/output/0/name', 'Piano'), message('/output/1/name', 'Cantante'),
+      message('/output/0/name', 'Piano P'), message('/output/1/name', 'Cantante P'),
       message('/controlroom/mainout', 9),
     ));
-    await eventually(async () => assert.deepStrictEqual((await b.get('/api/musicians')).map((r) => r.name), ['Piano', 'Cantante']));
+    await eventually(async () => assert.deepStrictEqual((await b.get('/api/musicians?sala=P')).map((r) => r.name), ['Piano', 'Cantante']));
 
     // bundle anidado con un elemento truncado (declara 8 bytes de más): lo anterior cuenta, lo truncado no
     await b.raw(Buffer.concat([
       BUNDLE_HEADER,
-      element(bundle(message('/output/2/name', 'Guitarra'))),
-      element(message('/output/3/name', 'Fantasma'), 8),
+      element(bundle(message('/output/2/name', 'Guitarra P'))),
+      element(message('/output/3/name', 'Fantasma P'), 8),
     ]));
-    await eventually(async () => assert.ok((await b.get('/api/musicians')).some((r) => r.name === 'Guitarra')));
-    assert.ok(!(await b.get('/api/musicians')).some((r) => r.name === 'Fantasma'));
+    await eventually(async () => assert.ok((await b.get('/api/musicians?sala=P')).some((r) => r.name === 'Guitarra')));
+    assert.ok(!(await b.get('/api/musicians?sala=P')).some((r) => r.name === 'Fantasma'));
 
     await b.raw(Buffer.from([9, 9, 9, 9, 9]));
     await b.raw(Buffer.from('#bundle\0', 'ascii'));
-    assert.strictEqual((await fetch(b.url('/api/musicians'))).status, 200);
+    assert.strictEqual((await fetch(b.url('/api/musicians?sala=P'))).status, 200);
   } finally { b.stop(); }
 });
 
 // Convierte captura-real.txt (líneas "/dirección f:valor" o 's:"texto"') en paquetes con bundles.
-function capturaComoPaquetes(file) {
+function capturaComoPaquetes(file, sufijo = () => null) {
   const msgs = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => {
     const m = /^(\S+) (f|s):(.*)$/.exec(line);
     assert.ok(m, `línea no reconocida: ${line}`);
-    return m[2] === 'f' ? message(m[1], Number(m[3])) : message(m[1], m[3].slice(1, -1));
+    if (m[2] === 'f') return message(m[1], Number(m[3]));
+    const texto = m[3].slice(1, -1);
+    const letra = sufijo(m[1]);
+    return message(m[1], letra ? `${texto} ${letra}` : texto);
   });
   const paquetes = [];
   for (let i = 0; i < msgs.length; i += 10) paquetes.push(bundle(...msgs.slice(i, i + 10)));
   return paquetes;
 }
 const CAPTURA = path.join(__dirname, 'fixtures', 'captura-real.txt');
+// Letras de sala que se le ponen a la captura dentro de la prueba (el archivo de captura no cambia).
+const SALAS_CAPTURA = (addr) => {
+  if (/^\/input\/\d+\/name$/.test(addr)) return 'P';
+  return { '/output/0/name': 'P', '/output/1/name': 'P', '/output/2/name': 'R', '/output/8/name': 'P', '/output/10/name': 'R' }[addr] ?? null;
+};
 
 test('captura real de TotalMix: roles exactos y la mezcla de DRUMMER sin nombres de fábrica', async () => {
   const b = await startBridge();
   try {
-    for (const p of capturaComoPaquetes(CAPTURA)) await b.raw(p);
+    for (const p of capturaComoPaquetes(CAPTURA, SALAS_CAPTURA)) await b.raw(p);
     await eventually(async () => {
-      assert.deepStrictEqual(await b.get('/api/musicians'), [
+      assert.deepStrictEqual(await b.get('/api/musicians?sala=P'), [
         { id: 'o0', name: 'Piano', out: 'AN 1' },
         { id: 'o1', name: 'Cantante', out: 'AN 2' },
-        { id: 'o2', name: 'Guitarra', out: 'AN 3' },
         { id: 'o8', name: 'DRUMMER', out: 'PH 9/10' },
+      ]);
+      assert.deepStrictEqual(await b.get('/api/musicians?sala=R'), [
+        { id: 'o2', name: 'Guitarra', out: 'AN 3' },
         { id: 'o10', name: 'Bassist', out: 'PH 11/12' },
       ]);
       const mix = await b.get('/api/mix?m=o8');
@@ -342,8 +353,8 @@ test('etiqueta de hardware por tipo: salidas y reproducciones 9-12 son PH, entra
 test('fader de reproducción 9-12 lleva sub "DAW PH 9" (no AN)', async () => {
   const b = await startBridge();
   try {
-    await b.raw(bundle(message('/output/8/name', 'DRUMMER'), message('/output/8/stereo', 1)));
-    await b.raw(bundle(message('/playback/8/name', 'Click'), message('/mix/pb/8/8/faderlin', 0.5)));
+    await b.raw(bundle(message('/output/8/name', 'DRUMMER P'), message('/output/8/stereo', 1)));
+    await b.raw(bundle(message('/playback/8/name', 'Click P'), message('/mix/pb/8/8/faderlin', 0.5)));
     await eventually(async () => assert.deepStrictEqual((await b.get('/api/mix?m=o8')).channels,
       [{ key: 'pb-8', label: 'Click', sub: 'DAW PH 9', value: 0.5, level: null }]));
   } finally { b.stop(); }
@@ -352,14 +363,14 @@ test('fader de reproducción 9-12 lleva sub "DAW PH 9" (no AN)', async () => {
 test('nombre de fábrica: salidas, entradas y reproducciones con nombres inventados', async () => {
   const b = await startBridge();
   try {
-    const outs = ['Analog Synth', 'PHIL', 'ADATA', 'Voz 2', 'AN', 'ph 9/10', 'aes', 'Adat 3/4'];
-    const ins = ['AN 8', 'Analog Synth', 'PHIL', 'ADATA', 'Voz 2', 'AES L/R', 'ADAT 15/16', 'PH 9/10'];
+    const outs = ['Analog Synth P', 'PHIL P', 'ADATA P', 'Voz 2 P', 'AN', 'ph 9/10', 'aes', 'Adat 3/4'];
+    const ins = ['AN 8', 'Analog Synth P', 'PHIL P', 'ADATA P', 'Voz 2 P', 'AES L/R', 'ADAT 15/16', 'PH 9/10'];
     for (const [i, s] of outs.entries()) await b.raw(bundle(message(`/output/${i}/name`, s)));
     await b.raw(bundle(message('/output/5/stereo', 1)));
     for (const [i, s] of ins.entries()) await b.raw(bundle(message(`/input/${i}/name`, s)));
     await b.raw(bundle(message('/input/8/stereo', 0))); // entrada 8 sin nombre
     for (let i = 0; i <= 9; i++) await b.raw(bundle(message(`/mix/in/${i}/0/faderlin`, 0.5)));
-    await eventually(async () => assert.deepStrictEqual((await b.get('/api/musicians')).map((r) => r.name),
+    await eventually(async () => assert.deepStrictEqual((await b.get('/api/musicians?sala=P')).map((r) => r.name),
       ['Analog Synth', 'PHIL', 'ADATA', 'Voz 2']));
     await eventually(async () => assert.deepStrictEqual((await b.get('/api/mix?m=o0')).channels.map((c) => c.label),
       ['Analog Synth', 'PHIL', 'ADATA', 'Voz 2']));
@@ -373,7 +384,7 @@ test('nombre de fábrica: salidas, entradas y reproducciones con nombres inventa
 test('fader de la salida del rol: /output/<n>/faderlin y /level/out/<n> llegan a master', async () => {
   const b = await startBridge();
   try {
-    await b.raw(bundle(message('/output/8/name', 'DRUMMER'), message('/output/8/stereo', 1)));
+    await b.raw(bundle(message('/output/8/name', 'DRUMMER P'), message('/output/8/stereo', 1)));
     await b.raw(bundle(message('/output/8/faderlin', 0.5)));
     await b.raw(bundle(message('/level/out/8', -20)));
     await eventually(async () => assert.deepStrictEqual((await b.get('/api/mix?m=o8')).master,
@@ -384,8 +395,8 @@ test('fader de la salida del rol: /output/<n>/faderlin y /level/out/<n> llegan a
 test('/api/set con k "out" manda /output/<n>/faderlin a la salida de ese rol, recortado a 0..1', async () => {
   const b = await startBridge();
   try {
-    await b.raw(bundle(message('/output/0/name', 'Piano'), message('/output/8/name', 'DRUMMER'), message('/output/8/stereo', 1)));
-    await eventually(async () => assert.strictEqual((await b.get('/api/musicians')).length, 2));
+    await b.raw(bundle(message('/output/0/name', 'Piano P'), message('/output/8/name', 'DRUMMER P'), message('/output/8/stereo', 1)));
+    await eventually(async () => assert.strictEqual((await b.get('/api/musicians?sala=P')).length, 2));
 
     assert.strictEqual((await b.post('/api/set', { m: 'o8', k: 'out', v: 0.5 })).status, 200);
     await eventually(() => assert.strictEqual(b.last('/output/8/faderlin').args[0], 0.5));
@@ -432,12 +443,12 @@ test('flujo abierto sigue el nombre de la salida: Coro, y gone cuando deja de se
   const b = await startBridge();
   let s = null;
   try {
-    await b.raw(bundle(message('/output/1/name', 'Cantante')));
-    await eventually(async () => assert.ok((await b.get('/api/musicians')).some((r) => r.id === 'o1')));
+    await b.raw(bundle(message('/output/1/name', 'Cantante P')));
+    await eventually(async () => assert.ok((await b.get('/api/musicians?sala=P')).some((r) => r.id === 'o1')));
     s = sse(b.url('/api/stream?m=o1'));
     await eventually(() => { if (lastData(s.text())?.name !== 'Cantante') throw new Error('aún no llega Cantante'); });
 
-    await b.raw(bundle(message('/output/1/name', 'Coro')));
+    await b.raw(bundle(message('/output/1/name', 'Coro P')));
     await eventually(() => {
       const d = lastData(s.text());
       assert.strictEqual(d.name, 'Coro');
@@ -455,9 +466,9 @@ test('flujo abierto sigue el nombre de la salida: Coro, y gone cuando deja de se
 test('mezcla: todo canal con nombre sale, también en -∞; ocultos y de fábrica no; /api/set acepta el de -∞', async () => {
   const b = await startBridge();
   try {
-    for (const p of capturaComoPaquetes(CAPTURA)) await b.raw(p);
+    for (const p of capturaComoPaquetes(CAPTURA, SALAS_CAPTURA)) await b.raw(p);
     // Voz 1 con su envío a la salida 1 en cero; Voz 2 (entrada 9) oculta
-    await b.raw(bundle(message('/input/8/name', 'Voz 1'), message('/mix/in/8/1/faderlin', 0), message('/input/9/color', 0)));
+    await b.raw(bundle(message('/input/8/name', 'Voz 1 P'), message('/mix/in/8/1/faderlin', 0), message('/input/9/color', 0)));
     await eventually(async () => {
       const mix = await b.get('/api/mix?m=o1');
       assert.deepStrictEqual(mix.channels.find((c) => c.key === 'in-8'), { key: 'in-8', label: 'Voz 1', sub: 'AN 9', value: 0, level: null });
@@ -473,8 +484,8 @@ test('mezcla: todo canal con nombre sale, también en -∞; ocultos y de fábric
 test('retorno de efectos de la salida: /output/<n>/fxreturn llega a master.fx; /api/set fx en dB, recortado a [-65, 0]', async () => {
   const b = await startBridge();
   try {
-    await b.raw(bundle(message('/output/0/name', 'Piano'), message('/output/8/name', 'DRUMMER'), message('/output/8/stereo', 1)));
-    await eventually(async () => assert.strictEqual((await b.get('/api/musicians')).length, 2));
+    await b.raw(bundle(message('/output/0/name', 'Piano P'), message('/output/8/name', 'DRUMMER P'), message('/output/8/stereo', 1)));
+    await eventually(async () => assert.strictEqual((await b.get('/api/musicians?sala=P')).length, 2));
     await b.raw(bundle(message('/output/8/fxreturn', -18)));
     await eventually(async () => assert.deepStrictEqual((await b.get('/api/mix?m=o8')).master.fx, { key: 'fx', value: -18 }));
 
@@ -544,12 +555,13 @@ test('/api/estado: totalmix pasa a true al llegar OSC de TotalMix; urls, puerto 
     assert.ok(Array.isArray(e0.urls));
     assert.ok(e0.urls.every((u) => /^http:\/\/\d+\.\d+\.\d+\.\d+:\d+$/.test(u)), e0.urls.join(' '));
     assert.strictEqual(e0.roles, 0);
-    await b.raw(bundle(message('/output/0/name', 'Piano')));
+    await b.raw(bundle(message('/output/0/name', 'Piano P')));
     await eventually(async () => {
       const e = await b.get('/api/estado');
       assert.strictEqual(e.totalmix, true);
       assert.strictEqual(typeof e.ultimoMensajeMs, 'number');
       assert.strictEqual(e.roles, 1);
+      assert.deepStrictEqual(e.salas, { P: 1, R: 0 });
     });
   } finally { b.stop(); }
 });
@@ -557,8 +569,8 @@ test('/api/estado: totalmix pasa a true al llegar OSC de TotalMix; urls, puerto 
 test('SIGTERM: cierra el flujo SSE abierto y sale con 0 en menos de 2 s', async () => {
   const b = await startBridge();
   try {
-    await b.raw(bundle(message('/output/0/name', 'Piano')));
-    await eventually(async () => assert.strictEqual((await b.get('/api/musicians')).length, 1));
+    await b.raw(bundle(message('/output/0/name', 'Piano P')));
+    await eventually(async () => assert.strictEqual((await b.get('/api/musicians?sala=P')).length, 1));
     const s = sse(b.url('/api/stream?m=o0'));
     await eventually(() => { if (!s.text().includes('data: ')) throw new Error('sin datos aún'); });
     const t0 = Date.now();
@@ -602,16 +614,72 @@ test('--dry-run: datos de ejemplo sin TotalMix', async () => {
     port: await freeTcpPort(), totalmix: { host: '127.0.0.1', port: 7001, listenPort: 9001 },
   });
   try {
-    const roles = await (await fetch(app.url('/api/musicians'))).json();
-    assert.deepStrictEqual(roles.map((r) => r.id), ['o0', 'o1', 'o2', 'o3', 'o4', 'o5', 'o8', 'o10']);
-    assert.strictEqual(roles.find((r) => r.id === 'o8').name, 'DRUMMER');
-    const mix = await (await fetch(app.url('/api/mix?m=o8'))).json();
-    // todos los canales con nombre (en -∞ también); ni el de fábrica (in-7) ni la pareja derecha (pb-1, pb-3)
+    const get = async (p) => (await fetch(app.url(p))).json();
+    assert.deepStrictEqual((await get('/api/musicians?sala=P')).map((r) => r.id), ['o0', 'o1', 'o8']);
+    assert.deepStrictEqual((await get('/api/musicians?sala=R')).map((r) => r.id), ['o2', 'o3', 'o4', 'o10']);
+    assert.deepStrictEqual(await get('/api/salas'), [
+      { id: 'P', nombre: 'Sala P', roles: 3 }, { id: 'R', nombre: 'Sala R', roles: 4 },
+    ]);
+    assert.deepStrictEqual((await get('/api/estado')).salas, { P: 3, R: 4 });
+    const mix = await get('/api/mix?m=o8');
+    // canales con letra P con nombre; ni el de fábrica (in-7), ni los de la sala R, ni "Click" sin letra (pb-2)
     assert.deepStrictEqual(mix.channels.map((c) => c.key),
-      ['in-0', 'in-1', 'in-2', 'in-3', 'in-4', 'in-5', 'in-6', 'in-8', 'in-9', 'in-10', 'in-11', 'pb-0', 'pb-2']);
-    assert.strictEqual(mix.channels.find((c) => c.key === 'in-6').value, 0);
+      ['in-0', 'in-1', 'in-2', 'in-3', 'in-4', 'in-9', 'pb-0']);
     assert.deepStrictEqual([mix.master.label, mix.master.sub, mix.master.level], ['DRUMMER', 'PH 9/10', -28]);
     assert.ok(Math.abs(mix.master.value - 0.8) < 1e-6);
     assert.strictEqual(mix.master.fx.value, -18);
+    // "Retorno" no tiene letra: no es rol
+    assert.strictEqual((await get('/api/mix?m=o5')).error, 'rol no encontrado');
   } finally { app.stop(); }
+});
+
+test('clasificación de salas por UDP real: la letra final manda, sin letra o de fábrica no sale', async () => {
+  const b = await startBridge();
+  try {
+    // Nombres en salidas 0..16: "Coro R", "Voz 1 P", "Voz 2 p", "Voz 1 P " (espacio final), "Voz  R" (dos espacios),
+    // "Voz P", "Analog Synth P", y sin sala: "DRUMMER", "Click", "Voz1R", "Voz PR", "P", "R", "AN 3", "AN P",
+    // "AES L/R", "PH 9/10 R".
+    const NOMBRES = ['Coro R', 'Voz 1 P', 'Voz 2 p', 'Voz 1 P ', 'Voz  R', 'Voz P', 'Analog Synth P',
+      'DRUMMER', 'Click', 'Voz1R', 'Voz PR', 'P', 'R', 'AN 3', 'AN P', 'AES L/R', 'PH 9/10 R'];
+    await b.raw(bundle(...NOMBRES.map((n, i) => message(`/output/${i}/name`, n))));
+    await eventually(async () => assert.deepStrictEqual((await b.get('/api/musicians?sala=P')).map((r) => r.name),
+      ['Voz 1', 'Voz 2', 'Voz 1', 'Voz', 'Analog Synth']));
+    assert.deepStrictEqual((await b.get('/api/musicians?sala=R')).map((r) => r.name), ['Coro', 'Voz']);
+    assert.deepStrictEqual((await b.get('/api/salas')).map((s) => s.roles), [5, 2]);
+  } finally { b.stop(); }
+});
+
+test('salas por UDP real: mezcla de un rol solo con su sala, /api/set de la otra sala → 400, renombrar sin letra saca el rol', async () => {
+  const b = await startBridge();
+  try {
+    await b.raw(bundle(
+      message('/output/0/name', 'Coro R'), message('/output/1/name', 'DRUMMER'), message('/output/2/name', 'AN 3'),
+      message('/output/3/name', 'Voz 1 P'), message('/output/4/name', 'Voz 2 p'),
+      message('/input/0/name', 'Click'), message('/input/1/name', 'Talk R'), message('/input/2/name', 'MIC 1 p'),
+      message('/mix/in/0/3/faderlin', 0.5), message('/mix/in/1/3/faderlin', 0.5), message('/mix/in/2/3/faderlin', 0.4),
+    ));
+    await eventually(async () => assert.deepStrictEqual(await b.get('/api/musicians?sala=P'), [
+      { id: 'o3', name: 'Voz 1', out: 'AN 4' }, { id: 'o4', name: 'Voz 2', out: 'AN 5' },
+    ]));
+    assert.deepStrictEqual(await b.get('/api/musicians?sala=R'), [{ id: 'o0', name: 'Coro', out: 'AN 1' }]);
+    // Voz 1 (sala P) solo ve MIC 1 P: ni "Click" (sin letra) ni "Talk" (sala R)
+    await eventually(async () => assert.deepStrictEqual((await b.get('/api/mix?m=o3')).channels,
+      [{ key: 'in-2', label: 'MIC 1', sub: 'AN 3', value: Math.fround(0.4), level: null }]));
+    assert.strictEqual((await fetch(b.url('/api/mix?m=o1'))).status, 404, 'DRUMMER sin letra salió como rol');
+    // /api/set: canal de la otra sala, canal sin letra → 400; canal de su sala → 200
+    assert.strictEqual((await b.post('/api/set', { m: 'o3', k: 'in-1', v: 0.5 })).status, 400);
+    assert.strictEqual((await b.post('/api/set', { m: 'o3', k: 'in-0', v: 0.5 })).status, 400);
+    assert.strictEqual((await b.post('/api/set', { m: 'o0', k: 'in-2', v: 0.5 })).status, 400);
+    assert.strictEqual((await b.post('/api/set', { m: 'o3', k: 'in-2', v: 0.7 })).status, 200);
+    await eventually(() => assert.strictEqual(b.last('/mix/in/2/3/faderlin').args[0], Math.fround(0.7)));
+    // sin sala o con sala inválida → 400
+    for (const q of ['', '?sala=X', '?sala=p']) {
+      assert.strictEqual((await fetch(b.url('/api/musicians' + q))).status, 400, q);
+    }
+    // renombrar Voz 1 P a "Voz 1" (sin letra) lo saca de su sala
+    await b.raw(bundle(message('/output/3/name', 'Voz 1')));
+    await eventually(async () => assert.deepStrictEqual((await b.get('/api/salas')).map((s) => s.roles), [1, 1]));
+    assert.deepStrictEqual((await b.get('/api/musicians?sala=P')).map((r) => r.id), ['o4']);
+    assert.strictEqual((await fetch(b.url('/api/mix?m=o3'))).status, 404);
+  } finally { b.stop(); }
 });

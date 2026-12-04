@@ -41,8 +41,20 @@ const TYPE = { in: 'input', pb: 'playback' };
 // Nombre de fábrica = etiqueta de hardware (AN 4, AN 7/8, PH 9/10, AES, ADAT 3, ADAT 1/2, AN L/R...).
 // Sin distinguir mayúsculas. "Analog Synth", "PHIL", "ADATA" y "Voz 2" no son de fábrica.
 const FABRICA = /^(AN|PH|AES|ADAT)(\s*(\d+(\s*\/\s*\d+)?|L(\s*\/\s*R)?|R))?$/i;
-// Un canal solo aparece en el celular si tiene nombre puesto por el ingeniero.
-const conNombre = (type, n) => { const name = ch[type][n]?.name; return !!name && !FABRICA.test(name); };
+// ---- Salas: la letra al final del nombre dice a qué sala va ----
+// "Voz 1 P" -> sala P, nombre "Voz 1". La letra es P o R (sin distinguir mayúsculas) y va separada por al
+// menos un espacio de un resto no vacío. Sin letra, o con nombre de fábrica, no sale en ninguna sala.
+const SALA_RE = /^(.*\S)\s+([PR])$/i;
+const SALAS = ['P', 'R'];
+function salaDeNombre(nombre) {
+  const t = typeof nombre === 'string' ? nombre.trim() : '';
+  const m = SALA_RE.exec(t);
+  if (!m || FABRICA.test(t) || FABRICA.test(m[1])) return { sala: null, nombre: t };
+  return { sala: m[2].toUpperCase(), nombre: m[1] };
+}
+// Un canal o salida sale en una sala si tiene nombre con esa letra, no está oculto y no es la pareja derecha.
+const enSala = (type, n, sala) => !!sala && !hidden(type, n) && !stereoRight(type, n)
+  && salaDeNombre(ch[type][n]?.name).sala === sala;
 
 let mainOut = null;
 let ultimoOscMs = null;           // hora (ms) del último paquete OSC de TotalMix
@@ -109,13 +121,15 @@ function pairLabel(n, type) {
 const outLabel = (n) => (ch.output[n]?.stereo ? pairLabel(n, 'output') : channelLabel(n, 'output'));
 
 // ---- Roles: salidas con nombre, sin principal, sin ocultas ni parejas derechas ----
+// Solo salen las salidas con letra de sala (P o R); el nombre va sin la letra.
 function roles() {
   const list = [];
   for (const n of Object.keys(ch.output).map(Number).sort((a, b) => a - b)) {
-    if (!conNombre('output', n)) continue;
+    const { sala, nombre } = salaDeNombre(ch.output[n]?.name);
+    if (!sala) continue;
     if (n === mainOut || (mainOut !== null && n === mainOut + 1 && ch.output[mainOut]?.stereo)) continue;
     if (hidden('output', n) || stereoRight('output', n)) continue;
-    list.push({ n, id: `o${n}`, name: ch.output[n].name, out: outLabel(n) });
+    list.push({ n, id: `o${n}`, name: nombre, sala, out: outLabel(n) });
   }
   return list;
 }
@@ -127,11 +141,11 @@ function mixView(role) {
   for (const kind of ['in', 'pb']) { // entradas primero, luego reproducciones, por número
     const type = TYPE[kind];
     for (const idx of Object.keys(ch[type]).map(Number).sort((a, b) => a - b)) {
-      if (hidden(type, idx) || stereoRight(type, idx) || !conNombre(type, idx)) continue;
+      if (!enSala(type, idx, role.sala)) continue;
       const sub = (kind === 'pb' ? 'DAW ' : '') + channelLabel(idx, type);
       channels.push({
         key: `${kind}-${idx}`,
-        label: ch[type][idx].name,
+        label: salaDeNombre(ch[type][idx].name).nombre,
         sub,
         value: fader[nodeKey(kind, idx, role.n)] ?? null,
         level: level[`${kind}|${idx}`] ?? null,
@@ -260,16 +274,24 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   if (req.method === 'GET' && url.pathname === '/api/estado') {
     const ahora = Date.now();
+    const rs = roles();
     return json(res, 200, {
       totalmix: ultimoOscMs !== null && ahora - ultimoOscMs < 3000,
       ultimoMensajeMs: ultimoOscMs,
       port: config.port,
       urls: direcciones(),
-      roles: roles().length,
+      roles: rs.length,
+      salas: Object.fromEntries(SALAS.map((s) => [s, rs.filter((r) => r.sala === s).length])),
     });
   }
+  if (req.method === 'GET' && url.pathname === '/api/salas') {
+    const rs = roles();
+    return json(res, 200, SALAS.map((s) => ({ id: s, nombre: `Sala ${s}`, roles: rs.filter((r) => r.sala === s).length })));
+  }
   if (req.method === 'GET' && url.pathname === '/api/musicians') {
-    return json(res, 200, roles().map((r) => ({ id: r.id, name: r.name, out: r.out })));
+    const sala = url.searchParams.get('sala');
+    if (!SALAS.includes(sala)) return json(res, 400, { error: 'sala requerida' });
+    return json(res, 200, roles().filter((r) => r.sala === sala).map((r) => ({ id: r.id, name: r.name, out: r.out })));
   }
   if (req.method === 'GET' && url.pathname === '/api/mix') {
     const role = findRole(url.searchParams.get('m'));
@@ -320,7 +342,7 @@ const server = http.createServer((req, res) => {
         return json(res, 200, { ok: true });
       }
       const idx = Number(m[2]);
-      if (hidden(TYPE[m[1]], idx) || stereoRight(TYPE[m[1]], idx) || !conNombre(TYPE[m[1]], idx)) {
+      if (!enSala(TYPE[m[1]], idx, role.sala)) {
         return json(res, 400, { error: 'canal no disponible' });
       }
       setFader(role, m[1], idx, Math.min(1, Math.max(0, p.v)));
@@ -344,40 +366,42 @@ const server = http.createServer((req, res) => {
 // ---- Datos de ejemplo (--dry-run): la página se puede probar sin TotalMix ----
 function seedDemo() {
   const put = (address, ...args) => onOsc({ address, args });
-  ['Piano', 'Cantante', 'Guitarra', 'Bajo', 'Coros', 'Retorno'].forEach((s, n) => put(`/output/${n}/name`, s));
+  // Salidas: P y R con letra; "Retorno" y "DRUMMER" sin letra no salen en ninguna sala.
+  ['Piano P', 'Cantante P', 'Guitarra R', 'Bajo R', 'Coros R', 'Retorno'].forEach((s, n) => put(`/output/${n}/name`, s));
   put('/output/6/name', 'Sala'); put('/output/6/stereo', 1);
-  put('/output/8/name', 'DRUMMER'); put('/output/8/stereo', 1);
-  put('/output/10/name', 'Bassist'); put('/output/10/stereo', 1);
+  put('/output/8/name', 'DRUMMER P'); put('/output/8/stereo', 1);
+  put('/output/10/name', 'Bassist R'); put('/output/10/stereo', 1);
   put('/controlroom/mainout', 6);
-  ['MIC 1', 'MIC 2', 'MIC 3', 'MIC 4', 'PIANO', 'DI', 'ROOM', 'AN 8', 'Talk', 'Voz 2', 'Voz 3', 'GTR Acus']
+  ['MIC 1 P', 'MIC 2 P', 'MIC 3 P', 'MIC 4 P', 'PIANO P', 'DI R', 'ROOM R', 'AN 8', 'Talk R', 'Voz 2 P', 'Voz 3 R', 'GTR Acus R']
     .forEach((s, n) => put(`/input/${n}/name`, s));
-  put('/playback/0/name', 'Pista'); put('/playback/0/stereo', 1);
+  put('/playback/0/name', 'Pista P'); put('/playback/0/stereo', 1);
   put('/playback/2/name', 'Click'); put('/playback/2/stereo', 1);
   const active = {
-    8: { in: [0, 1, 2, 5, 9], pb: [0, 2] },  // DRUMMER
-    0: { in: [9, 10, 0], pb: [0, 2] },       // AN 1
-    1: { in: [9, 10], pb: [0] },
-    2: { in: [11, 0], pb: [2] },
-    3: { in: [7, 11] },
-    4: { in: [1, 4] },
-    5: { in: [3, 5], pb: [0] },
-    10: { in: [5, 9, 0], pb: [0, 2] },       // Bassist
+    8: { in: [0, 1, 2, 3, 9], pb: [0] },   // DRUMMER P
+    0: { in: [4, 9, 0], pb: [0] },         // Piano P
+    1: { in: [9, 1], pb: [0] },            // Cantante P
+    2: { in: [5, 11, 6] },                 // Guitarra R
+    3: { in: [6, 10] },                    // Bajo R
+    4: { in: [8, 11] },                    // Coros R
+    10: { in: [5, 8, 10], pb: [] },        // Bassist R
   };
   for (const [out, kinds] of Object.entries(active)) {
     for (const [kind, list] of Object.entries(kinds)) {
       for (const idx of list) setNode(kind, idx, Number(out), 0.6 + Math.random() * 0.2);
     }
   }
-  // Los demás canales con nombre van a cero (-∞): aparecen en la mezcla, apagados.
-  for (const n of [0, 1, 2, 3, 4, 5, 8, 10]) {
+  // Los demás canales de la sala de cada rol van a cero (-∞): aparecen en la mezcla, apagados.
+  const rs = roles();
+  for (const r of rs) {
     for (const kind of ['in', 'pb']) {
       for (const idx of Object.keys(ch[TYPE[kind]]).map(Number)) {
-        if (conNombre(TYPE[kind], idx) && fader[nodeKey(kind, idx, n)] === undefined) setNode(kind, idx, n, 0);
+        if (enSala(TYPE[kind], idx, r.sala) && fader[nodeKey(kind, idx, r.n)] === undefined) setNode(kind, idx, r.n, 0);
       }
     }
   }
   // Fader y medidor de la salida de cada rol de ejemplo.
-  for (const n of [0, 1, 2, 3, 4, 5, 8, 10]) {
+  for (const r of rs) {
+    const n = r.n;
     put(`/output/${n}/faderlin`, 0.7 + (n % 3) * 0.05);
     put(`/output/${n}/fxreturn`, -18);
     put(`/level/out/${n}`, -20 - n);
@@ -430,4 +454,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, roles, mixView, onOsc };
+module.exports = { server, roles, mixView, onOsc, salaDeNombre };

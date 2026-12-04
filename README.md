@@ -28,26 +28,39 @@ npm test
 
 Al arrancar aparece la dirección, por ejemplo `http://192.168.1.20:8080`. Cada músico la abre en su celular y elige su rol.
 
+## Salas P y R
+
+El estudio tiene dos salas, **P** y **R**. Cada salida, entrada y reproducción sale en una sala según la letra al final de su nombre en TotalMix:
+
+- Se escribe la letra **separada por un espacio** al final: `Voz 1 P`, `Coro R`. Vale mayúscula o minúscula (`Voz 2 p`).
+- Un nombre sin letra, como `DRUMMER`, **no sale en ninguna sala**. Lo mismo un nombre de fábrica (`AN 3`) o una letra pegada (`Voz1R`).
+- En el celular la letra no se ve: `Voz 1 P` se muestra como `Voz 1`.
+- Un nombre cambiado en TotalMix que deja de terminar en P o R sale de su sala. Su rol, si lo tenía, se cierra.
+- Cada sala tiene sus roles y sus faders: un rol de la sala P solo muestra entradas y reproducciones de la sala P, y `/api/set` rechaza los de la otra sala.
+- La página le pregunta al músico a qué sala va. Su página recuerda la sala.
+
+Rutas: `GET /api/salas` lista las dos salas con su número de roles. `GET /api/musicians?sala=P` (o `R`) lista los roles de esa sala; sin `sala` o con otra letra responde 400.
+
 ## Cómo se eligen los roles y los faders
 
 Al arrancar, el programa envía `/sendall 2` a TotalMix. TotalMix responde con los nombres, los estéreo, la salida principal y las mezclas en uso. Esos mensajes llegan en paquetes OSC con bundles (también anidados), y el programa lee todos los mensajes de cada paquete. Con eso:
 
-**Roles (una pantalla por músico)** = cada salida con nombre propio en TotalMix (ver "Nombre de fábrica" más abajo), excepto:
+**Roles (una pantalla por músico)** = cada salida con nombre que termine en P o R (ver "Salas P y R"), excepto:
 - la **salida principal** (`/controlroom/mainout`, por ejemplo los monitores de sala) y su pareja derecha si es estéreo;
 - las salidas **ocultas** en TotalMix (color 0);
-- las salidas **sin nombre** o con **nombre de fábrica**;
+- las salidas **sin letra de sala** (por ejemplo `DRUMMER`), sin nombre o con **nombre de fábrica**;
 - la **pareja derecha** de una salida estéreo (por ejemplo `PH 10` cuando la salida es `PH 9/10`).
 
-El rol muestra el nombre que la salida tiene en TotalMix (por ejemplo "DRUMMER") y su etiqueta de hardware (por ejemplo "PH 9/10"). Las salidas y reproducciones 9–12 se llaman PH; las entradas 9–12 siguen AN.
+El rol muestra el nombre sin la letra (por ejemplo "DRUMMER P" se muestra "DRUMMER") y su etiqueta de hardware (por ejemplo "PH 9/10"). Las salidas y reproducciones 9–12 se llaman PH; las entradas 9–12 siguen AN.
 
 **Nombre de fábrica** = el nombre que TotalMix pone solo, con forma de etiqueta de hardware: `AN`, `PH`, `AES` o `ADAT`, seguido opcionalmente de un número, de `número/número` o de `L/R` (por ejemplo `AN 4`, `AN 7/8`, `PH 9/10`, `AES`, `ADAT 3/4`). No distingue mayúsculas y tolera espacios. `Analog Synth`, `PHIL`, `ADATA` y `Voz 2` **no** son de fábrica.
-Una salida, entrada o reproducción con nombre de fábrica o sin nombre **no aparece en el celular**, y `/api/set` la rechaza. Para que aparezca, cambiarle el nombre en TotalMix.
+Una salida, entrada o reproducción sin letra de sala, con nombre de fábrica o sin nombre **no aparece en el celular**, y `/api/set` la rechaza. Para que aparezca, ponerle la letra de su sala en TotalMix.
 
-**Faders de un rol** = **todas** las entradas y reproducciones con nombre propio, estén o no enviadas a esa salida en TotalMix. Reglas:
+**Faders de un rol** = **todas** las entradas y reproducciones con letra de **su misma sala**, estén o no enviadas a esa salida en TotalMix. Reglas:
 - Se muestran en el orden de TotalMix: entradas primero, luego reproducciones, por número.
 - Cada fader muestra el valor que TotalMix tiene para ese canal en esa salida. Si TotalMix todavía no lo ha enviado, sale vacío; un canal enviado a -∞ sale con el fader en cero.
-- Los canales ocultos, los que no tienen nombre propio (sin nombre o de fábrica) y la pareja derecha de un estéreo no se muestran.
-- Cada fader muestra el nombre del canal en TotalMix (por ejemplo "MIC 1").
+- Los canales ocultos, los que no tienen letra de sala (sin letra, sin nombre o de fábrica), los de la otra sala y la pareja derecha de un estéreo no se muestran.
+- Cada fader muestra el nombre del canal en TotalMix sin la letra (por ejemplo "MIC 1" para `MIC 1 P`).
 - Cada rol tiene además el **fader de su salida** (campo `master`, por ejemplo "DRUMMER" en "PH 9/10"), con su medidor. Es el fader de la salida misma, no de un canal. Además, el retorno de efectos de esa salida va en `master.fx` (en dB, de -65 a 0; `k: "fx"` en `/api/set`).
 
 Para cambiar qué escucha un músico, se cambia la mezcla en TotalMix. La página se actualiza sola.
