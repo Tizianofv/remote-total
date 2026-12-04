@@ -158,6 +158,23 @@ function leave() {
   c();
 }
 
+// null: no se sabe si el servidor tiene salas; false: es un servidor anterior, sin /api/salas.
+let salasOk = null;
+async function fetchSalas() {
+  try { const s = await api('/api/salas'); salasOk = true; return s; }
+  catch (e) { if (e.status === 404) { salasOk = false; return null; } throw e; }
+}
+// Sala a la que pertenece un rol (busca en cada sala); null si no está en ninguna.
+async function salaDelRol(id, salas) {
+  for (const x of salas) {
+    try {
+      const l = await api('/api/musicians?sala=' + encodeURIComponent(x.id));
+      if (l.some((m) => m.id === id)) return x.id;
+    } catch {}
+  }
+  return null;
+}
+
 // Pantalla de roles de la sala recordada. Sin sala guardada (servidor anterior, sin salas) pide todos los roles.
 async function showPicker() {
   leave();
@@ -169,6 +186,7 @@ async function showPicker() {
   cleanup = () => clearTimeout(timer);
   history.replaceState(null, '', location.pathname);
   const sala = recall('sala');
+  if (!sala && salasOk !== false) { timer = 0; return showSalas(); } // sin sala no hay roles que pedir
   app.innerHTML = header() + `
     <div>
       <h1>Tu Sonido!!</h1>
@@ -209,7 +227,7 @@ async function showPicker() {
       timer = setTimeout(load, 3000);
     } catch (e) {
       if (g !== gen) return;
-      if (e.status === 404) { store('sala', null); return showSalas(); } // la sala ya no existe en el servidor
+      if (e.status === 400 || e.status === 404) { store('sala', null); return showSalas(); } // sala inválida o ya no existe
       setStatus(false, 'Sin conexión');
       $('err').textContent = 'No hay conexión con el estudio. Revisa que estés en la WiFi del estudio.';
       timer = setTimeout(load, 3000);
@@ -239,8 +257,9 @@ async function showSalas() {
   const load = async () => {
     if (g !== gen) return;
     try {
-      const salas = await api('/api/salas');
+      const salas = await fetchSalas();
       if (g !== gen) return;
+      if (!salas) return showPicker(); // servidor anterior, sin salas: roles de siempre
       setStatus(true, 'Conectado');
       $('err').textContent = '';
       const sig = JSON.stringify(salas.map((x) => [x.id, x.nombre, x.roles]));
@@ -268,7 +287,6 @@ async function showSalas() {
       timer = setTimeout(load, 3000);
     } catch (e) {
       if (g !== gen) return;
-      if (e.status === 404) return showPicker(); // servidor anterior, sin salas: roles de siempre
       setStatus(false, 'Sin conexión');
       $('err').textContent = 'No hay conexión con el estudio. Revisa que estés en la WiFi del estudio.';
       timer = setTimeout(load, 3000);
@@ -647,18 +665,28 @@ async function showMix(id) {
   };
 }
 
-// Arranque: ?m= va directo a la mezcla. Si no, la sala y el rol recordados, si siguen existiendo; si no, la pantalla que toque.
+// Arranque: ?m= va a la mezcla; si no hay sala guardada, se averigua la del rol. Si no, la sala y el rol recordados,
+// si siguen existiendo; si no, la pantalla que toque.
 async function startScreen() {
   const m = new URLSearchParams(location.search).get('m');
-  if (m) return showMix(m);
+  if (m) {
+    if (!recall('sala')) {
+      let salas = null;
+      try { salas = await fetchSalas(); } catch { return showMix(m); }
+      if (salas) {
+        const sala = await salaDelRol(m, salas);
+        if (!sala) { store('rol', null); return showSalas(); }
+        store('sala', sala);
+      }
+    }
+    return showMix(m);
+  }
   const sala = recall('sala');
   const rol = recall('rol');
   let salas;
-  try { salas = await api('/api/salas'); }
-  catch (e) {
-    if (e.status === 404) return rol ? showMix(rol) : showPicker(); // servidor anterior: sin salas
-    return rol && sala ? showMix(rol) : sala ? showPicker() : showSalas();
-  }
+  try { salas = await fetchSalas(); }
+  catch { return rol && sala ? showMix(rol) : sala ? showPicker() : showSalas(); }
+  if (!salas) return rol ? showMix(rol) : showPicker(); // servidor anterior: sin salas
   const s = salas.find((x) => x.id === sala);
   if (!s || !s.roles) { store('rol', null); return showSalas(); }
   if (!rol) return showPicker();
